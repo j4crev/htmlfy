@@ -23,7 +23,6 @@ const TOKEN_NO_INDENT_PREV = TOKEN_DOCTYPE | TOKEN_COMMENT | TOKEN_SELF_CLOSING 
 const TAG_REGEX = /<[A-Za-z]+\b[^>]*(?:.|\n)*?\/?>/ /* Is opening tag or void element. */
 const ATTRIBUTE_REGEX = /\s{1}[A-Za-z:@#*?$()\[\].-]+(?:=".*?")?/g /* Matches all tag/element attributes. */
 const TAG_NAME_REGEX = /<([A-Za-z_:-]+)/
-const STRICT_SELF_CLOSE_REGEX = /\s\/>|\/>/g
 
 /**
  * @typedef {object} Token
@@ -38,9 +37,10 @@ const STRICT_SELF_CLOSE_REGEX = /\s\/>|\/>/g
  *
  * @param {string} html The HTML string to evaluate.
  * @param {boolean} strict
+ * @param {Map<string,string>} [ignore_map]
  * @returns {Token[]}
  */
-const enqueue = (html, strict) => {
+const enqueue = (html, strict, ignore_map) => {
   /** @type {Token[]} */
   const lines = []
   const length = html.length
@@ -48,6 +48,16 @@ const enqueue = (html, strict) => {
 
   while (pos < length) {
     if (html.charCodeAt(pos) === 60) {
+      if (html.startsWith('<!--', pos)) {
+        const comment_end = html.indexOf('-->', pos + 4)
+        const end = comment_end === -1 ? length - 1 : comment_end + 2
+        if (!strict) {
+          lines.push({ type: 'tag', value: html.slice(pos, end + 1), flags: TOKEN_COMMENT })
+        }
+        pos = end + 1
+        continue
+      }
+
       const end = html.indexOf('>', pos + 1)
       if (end === -1 || end === pos + 1) {
         pos++
@@ -61,13 +71,7 @@ const enqueue = (html, strict) => {
       if (c1 === 47) {
         flags = TOKEN_CLOSING
       } else if (c1 === 33) {
-        if (html.startsWith('<!--', pos)) {
-          if (strict) {
-            pos = end + 1
-            continue
-          }
-          flags = TOKEN_COMMENT
-        } else if (html.startsWith('<!doctype', pos)) {
+        if (html.slice(pos, pos + 9).toLowerCase() === '<!doctype') {
           flags = TOKEN_DOCTYPE
         }
       } else if (html.charCodeAt(end - 1) === 47) {
@@ -80,7 +84,7 @@ const enqueue = (html, strict) => {
           name_end++
         }
         const name_len = name_end - (pos + 1)
-        if (name_len >= 2 && name_len <= 6 && VOID_ELEMENT_SET.has(html.slice(pos + 1, name_end))) {
+        if (name_len >= 2 && name_len <= 6 && VOID_ELEMENT_SET.has(html.slice(pos + 1, name_end).toLowerCase())) {
           flags = TOKEN_SELF_CLOSING
         }
       }
@@ -106,7 +110,7 @@ const enqueue = (html, strict) => {
 
       if (has_visible || (has_non_ascii_ws && html.slice(pos, end).trim().length > 0)) {
         const value = html.slice(pos, end)
-        const flags = html.charCodeAt(pos) === 95 && value.startsWith('___HTMLFY_SPECIAL_IGNORE_MARKER_')
+        const flags = ignore_map !== undefined && ignore_map.size > 0 && ignore_map.has(value)
           ? TOKEN_IGNORED
           : 0
         lines.push({ type: 'text', value, flags })
@@ -276,9 +280,9 @@ const process = (lines, config) => {
 
     /**
      * Starts with a single punctuation character.
-     * Add punctuation to end of previous line.
+     * Add punctuation to end of previous line when one exists.
      */
-    if (source.type === 'text') {
+    if (source.type === 'text' && output_lines.length > 0) {
       const c0 = current_line_value.charCodeAt(0)
       if (c0 === 33 || c0 === 44 || c0 === 59 || c0 === 46) {
         const last_index = output_lines.length - 1
@@ -311,6 +315,17 @@ const process = (lines, config) => {
     }
 
     let result = current_line_value
+
+    /* Under strict mode, strip self-closing slash only on void elements. */
+    if (strict && (source.flags & TOKEN_SELF_CLOSING) && result.endsWith('/>')) {
+      const tag_name_match = TAG_NAME_REGEX.exec(result)
+      if (tag_name_match && VOID_ELEMENT_SET.has(tag_name_match[1].toLowerCase())) {
+        const cut = result.length >= 3 && result.charCodeAt(result.length - 3) <= 32
+          ? result.length - 3
+          : result.length - 2
+        result = result.slice(0, cut) + '>'
+      }
+    }
 
     if (
       source.type === 'text' && 
@@ -349,12 +364,7 @@ const process = (lines, config) => {
           wrapped_tag.push(inner_padding + attributes[a])
         }
 
-        const tag_name_match = TAG_NAME_REGEX.exec(opening_part)
-        const tag_name = tag_name_match ? tag_name_match[1] : ""
-        const is_self_closing = result.endsWith("/>") && VOID_ELEMENT_SET.has(tag_name)
-        const closing_padding = padding + (strict && is_self_closing ? " " : "")
-
-        wrapped_tag.push(closing_padding + closing_part)
+        wrapped_tag.push(padding + closing_part)
         result = wrapped_tag.join('\n')
       } else {
         result = padding + result
@@ -372,9 +382,6 @@ const process = (lines, config) => {
 
   /* Join all processed lines into the final HTML string */
   let final_html = output_lines.join("\n")
-
-  /* Remove self-closing nature of void elements. */
-  if (strict && final_html.includes('/>')) final_html = final_html.replace(STRICT_SELF_CLOSE_REGEX, '>')
 
   /* Trim leading and/or trailing line returns. */
   if (final_html.startsWith("\n")) final_html = final_html.substring(1)
@@ -418,7 +425,7 @@ export const prettify = (html, config) => {
   const has_ignored_attributes = html !== before_ignore_attributes
 
   html = minifyKnownHtml(html, validated_config)
-  let lines = enqueue(html, validated_config.strict)
+  let lines = enqueue(html, validated_config.strict, ignore_map)
   lines = collapseInlineTokens(lines, validated_config)
   html = process(lines, validated_config)
 

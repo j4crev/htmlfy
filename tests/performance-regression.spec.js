@@ -107,7 +107,8 @@ test('Minify handles malformed tag-like text inside textarea content', () => {
   expect(minify(html)).toBe('<textarea>one < broken " quote two</textarea>')
 })
 
-test('Minify preserves textarea entity decoding behavior', () => {
-  const html = '<textarea>&lt;x&gt;&nbsp;&#10;&quot;q&quot;</textarea>'
-  expect(minify(html)).toBe('<textarea><x> "q"</textarea>')
+test('Minify preserves escaped HTML entities inside textarea without decoding', () => {
+  const html = '<textarea>&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;</textarea>'
+  expect(minify(html)).toBe(html)
+  expect(prettify(html)).toBe(html)
 })

@@ -1,6 +1,5 @@
-const OPEN_TEXTAREA_RE = /<\s*textarea[^>]*>/g
-const CLOSE_TEXTAREA_RE = /<s*\/\s*textarea\s*>/g
-const CLOSE_TEXTAREA_MINIFY_RE = /<\s*\/\s*textarea\s*>/g
+const OPEN_TEXTAREA_RE = /<\s*textarea(?:\s(?:[^>"']|"[^"]*"|'[^']*')*|\s*)>/gi
+const CLOSE_TEXTAREA_RE = /<\s*\/\s*textarea\s*>/gi
 
 /**
  * Encode special characters inside a textarea body in a single charCode pass.
@@ -78,10 +77,9 @@ const minifyTextareaTag = (tag) => tag
  * <textarea  >3 > 2</textarea> => <textarea>3&nbsp;&gt;&nbsp;2</textarea>
  */
 export const entify = (html, minify = false) => {
-  if (!html.includes('textarea')) return html
+  if (!/textarea/i.test(html)) return html
 
   OPEN_TEXTAREA_RE.lastIndex = 0
-  const close_re = minify ? CLOSE_TEXTAREA_MINIFY_RE : CLOSE_TEXTAREA_RE
 
   /** @type {string[] | null} */
   let chunks = null
@@ -90,12 +88,12 @@ export const entify = (html, minify = false) => {
 
   while ((open_match = OPEN_TEXTAREA_RE.exec(html)) !== null) {
     const content_start = OPEN_TEXTAREA_RE.lastIndex
-    close_re.lastIndex = content_start
-    const close_match = close_re.exec(html)
+    CLOSE_TEXTAREA_RE.lastIndex = content_start
+    const close_match = CLOSE_TEXTAREA_RE.exec(html)
     if (close_match === null) break
 
     const close_start = close_match.index
-    const close_end = close_re.lastIndex
+    const close_end = CLOSE_TEXTAREA_RE.lastIndex
     const open_tag = minify ? minifyTextareaTag(open_match[0]) : open_match[0]
     const close_tag = minify ? minifyTextareaTag(close_match[0]) : close_match[0]
     const body = entifyContent(html.slice(content_start, close_start))
@@ -111,6 +109,9 @@ export const entify = (html, minify = false) => {
   return chunks.join('')
 }
 
+const DENTIFY_OPEN_RE = /<textarea[^>]*>/g
+const DENTIFY_CLOSE_RE = /<\/textarea>/g
+
 /**
  * Remove entity characters for textarea content.
  * Currently internal use only.
@@ -120,12 +121,25 @@ export const entify = (html, minify = false) => {
  * @example <textarea>3&nbsp;&gt;&nbsp;2</textarea> => <textarea>3 > 2</textarea>
  */
 export const dentify = (html) => {
-  /** 
-   * Remove entities inside textarea content.
-   */
-  return html = html.replace(/<textarea[^>]*>((.|\n)*?)<\/textarea>/g, (match, capture) => {
-    return match.replace(capture, (match) => {
-      match = match
+  if (!html.includes('<textarea')) return html
+
+  DENTIFY_OPEN_RE.lastIndex = 0
+  /** @type {string[] | null} */
+  let chunks = null
+  let previous_end = 0
+  let open_match
+
+  while ((open_match = DENTIFY_OPEN_RE.exec(html)) !== null) {
+    const content_start = DENTIFY_OPEN_RE.lastIndex
+    DENTIFY_CLOSE_RE.lastIndex = content_start
+    const close_match = DENTIFY_CLOSE_RE.exec(html)
+    if (close_match === null) break
+
+    const close_start = close_match.index
+    const close_end = DENTIFY_CLOSE_RE.lastIndex
+    let body = html.slice(content_start, close_start)
+    if (body.includes('&')) {
+      body = body
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
         .replace(/&quot;/g, '"')
@@ -133,10 +147,16 @@ export const dentify = (html) => {
         .replace(/&#10;/g, '\n')
         .replace(/&#13;/g, '\r')
         .replace(/&nbsp;/g, ' ')
-        // Ensure we collapse consecutive spaces, or they'll be completely removed later.
-        .replace(/\s+/g, ' ')
+    }
+    body = body.replace(/\s+/g, ' ')
 
-      return match
-    })
-  })
+    if (chunks === null) chunks = []
+    chunks.push(html.slice(previous_end, content_start), body, close_match[0])
+    previous_end = close_end
+    DENTIFY_OPEN_RE.lastIndex = close_end
+  }
+
+  if (chunks === null) return html
+  chunks.push(html.slice(previous_end))
+  return chunks.join('')
 }
