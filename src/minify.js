@@ -8,6 +8,29 @@ import {
   validateConfig
 } from "./utils.js"
 
+const RE_BETWEEN_TAGS = />\s+</g
+const RE_NL_TAB = /[\n\t]+/g
+const RE_MULTI_SPACE = / {2,}/g
+const RE_SPACE_GT = / >/g
+const RE_LT_SPACE = /< /g
+const RE_LT_WS_SLASH = /<\s+\//g
+const RE_LTSLASH_WS = /<\/\s+/g
+const RE_SPACED_CLOSING = /<\s+\/|<\/\s+/
+const RE_EQ_SPACE = / = /g
+const RE_PADDED_ATTR = /=["']\s|\s["']/
+
+/**
+ * @param {string} str
+ * @param {number} index
+ * @returns {boolean}
+ */
+const isNonWhitespaceAt = (str, index) => {
+  const code = str.charCodeAt(index)
+  if (code <= 32) return false
+  if (code < 128) return true
+  return !/\s/.test(str[index])
+}
+
 /**
  * Minify HTML using configuration already validated by the caller.
  *
@@ -38,45 +61,95 @@ const minifyHtml = (html, validated_config, extract_ignored) => {
   }
 
   /* All other minification. */
-  // Remove ALL newlines and tabs explicitly.
-  html = html.replace(/\n|\t/g, '')
+  // Remove whitespace between tags first so formatted inter-tag newlines/indents collapse in one pass.
+  if (html.includes('>')) html = html.replace(RE_BETWEEN_TAGS, '><')
 
-  // Remove whitespace ONLY between tags.
-  html = html.replace(/>\s+</g, "><")
+  // Remove any remaining newlines and tabs explicitly.
+  if (html.includes('\n') || html.includes('\t')) html = html.replace(RE_NL_TAB, '')
 
   // Collapse any remaining multiple spaces to single spaces.
-  html = html.replace(/ {2,}/g, ' ')
+  if (html.includes('  ')) html = html.replace(RE_MULTI_SPACE, ' ')
 
-  // Protect space between text content and an opening tag (e.g., "text <a>")
-  html = html.replace(
-    /(\S) (<[a-zA-Z][a-zA-Z0-9_:-]*)/g,
-    `$1___MINIFY-PROTECTED-SPACE___$2`
-  )
+  // Remove space before closing angle bracket (<tag > -> <tag>).
+  if (html.includes(' >')) html = html.replace(RE_SPACE_GT, '>')
 
-  // Protect space between a closing tag and text content (e.g., "</a> text")
-  html = html.replace(
-    /(<\/[a-zA-Z][a-zA-Z0-9_:-]*>) (\S)/g,
-    `$1___MINIFY-PROTECTED-SPACE___$2`
-  )
+  // Remove leading space before tags except between text content and an opening tag (e.g., "text <a>").
+  let pos = html.indexOf(' <')
+  if (pos !== -1) {
+    /** @type {string[] | null} */
+    let chunks = null
+    let last = 0
+    while (pos !== -1) {
+      const next = html.charCodeAt(pos + 2)
+      const is_open_tag = (next >= 65 && next <= 90) || (next >= 97 && next <= 122)
+      const keep = is_open_tag && pos > 0 && isNonWhitespaceAt(html, pos - 1)
+      if (!keep) {
+        if (chunks === null) chunks = []
+        chunks.push(html.slice(last, pos))
+        last = pos + 1
+      }
+      pos = html.indexOf(' <', pos + 2)
+    }
+    if (chunks !== null) {
+      chunks.push(html.slice(last))
+      html = chunks.join('')
+    }
+  }
 
-  // Remove specific single spaces between tags and whitespace within tags.
-  html = html.replace(/ >/g, ">")   // <tag > -> <tag>
-  html = html.replace(/ </g, "<")   // leading space before tag
-  html = html.replace(/> /g, ">")   // trailing space after tag
-  html = html.replace(/< /g, "<")   // < tag> -> <tag>
-  html = html.replace(/<\s+\//g, '</') // < /tag> -> </tag>
-  html = html.replace(/<\/\s+/g, '</') // </ tag> -> </tag>
+  // Remove trailing space after tags except between a closing tag and text content (e.g., "</a> text").
+  pos = html.indexOf('> ')
+  if (pos !== -1) {
+    /** @type {string[] | null} */
+    let chunks = null
+    let last = 0
+    const len = html.length
+    while (pos !== -1) {
+      let keep = false
+      if (pos + 2 < len && isNonWhitespaceAt(html, pos + 2)) {
+        let j = pos - 1
+        while (j >= 0) {
+          const c = html.charCodeAt(j)
+          if (
+            (c >= 97 && c <= 122) ||
+            (c >= 65 && c <= 90) ||
+            (c >= 48 && c <= 57) ||
+            c === 95 || c === 58 || c === 45
+          ) {
+            j--
+          } else {
+            break
+          }
+        }
+        if (j >= 1 && j < pos - 1 && html.charCodeAt(j) === 47 && html.charCodeAt(j - 1) === 60) {
+          const first = html.charCodeAt(j + 1)
+          if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) keep = true
+        }
+      }
+      if (!keep) {
+        if (chunks === null) chunks = []
+        chunks.push(html.slice(last, pos + 1))
+        last = pos + 2
+      }
+      pos = html.indexOf('> ', pos + 2)
+    }
+    if (chunks !== null) {
+      chunks.push(html.slice(last))
+      html = chunks.join('')
+    }
+  }
 
-  // Unprotect space around inner tags
-  html = html.replace(new RegExp('___MINIFY-PROTECTED-SPACE___', 'g'), ' ')
+  // Remove whitespace immediately inside tag delimiters (< tag>, < /tag>, </ tag>).
+  if (html.includes('< ')) html = html.replace(RE_LT_SPACE, '<')
+  if (RE_SPACED_CLOSING.test(html)) {
+    html = html.replace(RE_LT_WS_SLASH, '</').replace(RE_LTSLASH_WS, '</')
+  }
 
   // Trim spaces around equals signs in attributes (run before value trim)
   //    This handles `attr = "value"` -> `attr="value"`
-  html = html.replace(/ = /g, "=")
-  // Consider safer alternatives if needed (e.g., / = "/g, '="')
+  if (html.includes(' = ')) html = html.replace(RE_EQ_SPACE, '=')
 
   // Trim whitespace inside quoted attribute values when any are padded.
-  if (/=["']\s|\s["']/.test(html)) {
+  if (RE_PADDED_ATTR.test(html)) {
     html = transformOpeningTags(html, (tag, name, name_end) => {
       const chunks = []
       let previous_end = 0

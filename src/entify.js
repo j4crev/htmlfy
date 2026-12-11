@@ -1,3 +1,69 @@
+const OPEN_TEXTAREA_RE = /<\s*textarea[^>]*>/g
+const CLOSE_TEXTAREA_RE = /<s*\/\s*textarea\s*>/g
+const CLOSE_TEXTAREA_MINIFY_RE = /<\s*\/\s*textarea\s*>/g
+
+/**
+ * Encode special characters inside a textarea body in a single charCode pass.
+ *
+ * @param {string} content
+ * @returns {string}
+ */
+const entifyContent = (content) => {
+  const len = content.length
+  /** @type {string[] | null} */
+  let parts = null
+  let last = 0
+
+  for (let i = 0; i < len; i++) {
+    const c = content.charCodeAt(i)
+    let rep
+    if (c === 32) {
+      let run_end = i + 1
+      while (run_end < len && content.charCodeAt(run_end) === 32) run_end++
+      const count = run_end - i
+      rep = count === 1 ? '&nbsp;' : '&nbsp;'.repeat(count)
+      if (parts === null) parts = []
+      if (i > last) parts.push(content.slice(last, i))
+      parts.push(rep)
+      i = run_end - 1
+      last = run_end
+      continue
+    } else if (c === 10) rep = '&#10;'
+    else if (c === 13) rep = '&#13;'
+    else if (c === 60) rep = '&lt;'
+    else if (c === 62) rep = '&gt;'
+    else if (c === 34) rep = '&quot;'
+    else if (c === 39) rep = '&apos;'
+    else if (c < 32 ? (c === 9 || c === 11 || c === 12) : (c >= 160 && /\s/.test(content[i]))) rep = '&nbsp;'
+    else continue
+
+    if (parts === null) parts = []
+    if (i > last) parts.push(content.slice(last, i))
+    parts.push(rep)
+    last = i + 1
+  }
+
+  if (parts === null) return content
+  if (last < len) parts.push(content.slice(last))
+  return parts.join('')
+}
+
+/**
+ * Minify an opening or closing textarea tag.
+ *
+ * @param {string} tag
+ * @returns {string}
+ */
+const minifyTextareaTag = (tag) => tag
+  .replace(/\s+/g, ' ')
+  .replace(/\s>/g, '>')
+  .replace(/>\s/g, '>')
+  .replace(/\s</g, '<')
+  .replace(/<\s/g, '<')
+  .replace(/<\/\s/g, '</')
+  .replace(/class=["']\s/g, (match) => match.replace(/\s/g, ''))
+  .replace(/(class=.*)\s(["'])/g, '$1$2')
+
 /**
  * Enforce entity characters for textarea content.
  * To also minifiy tags, pass `minify` as `true`.
@@ -12,38 +78,37 @@
  * <textarea  >3 > 2</textarea> => <textarea>3&nbsp;&gt;&nbsp;2</textarea>
  */
 export const entify = (html, minify = false) => {
-  /** 
-   * Use entities inside textarea content.
-   */
-  html = html.replace(/<\s*textarea[^>]*>((.|\n)*?)<s*\/\s*textarea\s*>/g, (match, capture) => {
-    return match.replace(capture, (match) => {
-      return match
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;')
-        .replace(/\n/g, '&#10;')
-        .replace(/\r/g, '&#13;')
-        .replace(/\s/g, '&nbsp;')
-    })
-  })
+  if (!html.includes('textarea')) return html
 
-  if (minify) {
-    html = html.replace(/<\s*textarea[^>]*>(.|\n)*?<\s*\/\s*textarea\s*>/g, (match) => {
-      /* This only affects the html tags, since everything else has been entified. */
-      return match
-        .replace(/\s+/g, ' ')
-        .replace(/\s>/g, '>')
-        .replace(/>\s/g, '>')
-        .replace(/\s</g, '<')
-        .replace(/<\s/g, '<')
-        .replace(/<\/\s/g, '<\/')
-        .replace(/class=["']\s/g, (match) => match.replace(/\s/g, ''))
-        .replace(/(class=.*)\s(["'])/g, '$1'+'$2')
-    })
+  OPEN_TEXTAREA_RE.lastIndex = 0
+  const close_re = minify ? CLOSE_TEXTAREA_MINIFY_RE : CLOSE_TEXTAREA_RE
+
+  /** @type {string[] | null} */
+  let chunks = null
+  let previous_end = 0
+  let open_match
+
+  while ((open_match = OPEN_TEXTAREA_RE.exec(html)) !== null) {
+    const content_start = OPEN_TEXTAREA_RE.lastIndex
+    close_re.lastIndex = content_start
+    const close_match = close_re.exec(html)
+    if (close_match === null) break
+
+    const close_start = close_match.index
+    const close_end = close_re.lastIndex
+    const open_tag = minify ? minifyTextareaTag(open_match[0]) : open_match[0]
+    const close_tag = minify ? minifyTextareaTag(close_match[0]) : close_match[0]
+    const body = entifyContent(html.slice(content_start, close_start))
+
+    if (chunks === null) chunks = []
+    chunks.push(html.slice(previous_end, open_match.index), open_tag, body, close_tag)
+    previous_end = close_end
+    OPEN_TEXTAREA_RE.lastIndex = close_end
   }
 
-  return html
+  if (chunks === null) return html
+  chunks.push(html.slice(previous_end))
+  return chunks.join('')
 }
 
 /**

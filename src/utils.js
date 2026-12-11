@@ -22,6 +22,39 @@ export const createConstants = (ignore_with = CONFIG.ignore_with) => ({
 const DEFAULT_CONSTANTS = createConstants()
 
 /**
+ * @param {string} str
+ * @param {number} index
+ * @returns {boolean}
+ */
+const isWhitespaceAt = (str, index) => {
+  const code = str.charCodeAt(index)
+  if (code <= 32) return code === 32 || (code >= 9 && code <= 13)
+  if (code < 128) return false
+  return /\s/.test(str[index])
+}
+
+/**
+ * @param {number} code
+ * @returns {boolean}
+ */
+const isAsciiLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
+/**
+ * @param {number} code
+ * @returns {boolean}
+ */
+const isTagNameChar = (code) =>
+  (code >= 97 && code <= 122) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 48 && code <= 57) ||
+  code === 58 || code === 46 || code === 95 || code === 45
+
+const STANDARD_ELEMENT_REGEX = /^[A-Za-z][A-Za-z0-9]*$/
+const NAMESPACED_ELEMENT_REGEX = /^(?:[A-Za-z][A-Za-z0-9]*:)[A-Za-z][A-Za-z0-9]*$/
+const CUSTOM_ELEMENT_REGEX = /^(?:[a-z][a-z0-9._]*:)?[a-z][a-z0-9._]*-[a-z0-9._-]+$/
+const TEXTAREA_TAG_SET = new Set(['textarea'])
+
+/**
  * Visit complete tags without treating brackets inside quoted attributes as boundaries.
  * Returning true from the visitor stops the scan.
  *
@@ -30,27 +63,31 @@ const DEFAULT_CONSTANTS = createConstants()
  * @returns {boolean}
  */
 const scanTags = (content, visitor) => {
+  const len = content.length
   let tag_start = -1
-  let quote = ''
+  let quote = 0
 
-  for (let index = 0; index < content.length; index++) {
-    const character = content[index]
-
+  for (let index = 0; index < len; index++) {
     if (tag_start === -1) {
-      if (character === '<') tag_start = index
+      const next = content.indexOf('<', index)
+      if (next === -1) return false
+      tag_start = next
+      index = next
       continue
     }
 
-    if (quote) {
-      if (character === quote) quote = ''
+    const code = content.charCodeAt(index)
+
+    if (quote !== 0) {
+      if (code === quote) quote = 0
       continue
     }
 
-    if (character === '"' || character === "'") {
-      quote = character
-    } else if (character === '<') {
+    if (code === 34 || code === 39) {
+      quote = code
+    } else if (code === 60) {
       tag_start = index
-    } else if (character === '>') {
+    } else if (code === 62) {
       if (visitor(content.slice(tag_start, index + 1), tag_start, index + 1)) return true
       tag_start = -1
     }
@@ -66,17 +103,20 @@ const scanTags = (content, visitor) => {
  * @returns {{ name: string, name_end: number } | undefined}
  */
 const getOpeningTag = (tag) => {
+  const len = tag.length
   let name_start = 1
-  while (/\s/.test(tag[name_start] || '')) name_start++
-  if (!/[A-Za-z]/.test(tag[name_start] || '')) return
+  while (name_start < len && isWhitespaceAt(tag, name_start)) name_start++
+  if (name_start >= len || !isAsciiLetter(tag.charCodeAt(name_start))) return
 
   let name_end = name_start + 1
-  while (name_end < tag.length && !/[\s/>]/.test(tag[name_end])) name_end++
+  while (name_end < len) {
+    const code = tag.charCodeAt(name_end)
+    if (code === 47 || code === 62 || isWhitespaceAt(tag, name_end)) break
+    if (!isTagNameChar(code)) return
+    name_end++
+  }
 
-  const name = tag.slice(name_start, name_end)
-  if (!/^[A-Za-z][A-Za-z0-9:._-]*$/.test(name)) return
-
-  return { name, name_end }
+  return { name: tag.slice(name_start, name_end), name_end }
 }
 
 /**
@@ -129,27 +169,32 @@ export const transformOpeningTags = (content, transform) => {
  * @returns {boolean} A boolean.
  */
 export const isHtml = (content) => {
-  const paired_elements = new Set()
-  const standard_element = /^[A-Za-z][A-Za-z0-9]*$/
-  const namespaced_element = /^(?:[A-Za-z][A-Za-z0-9]*:)[A-Za-z][A-Za-z0-9]*$/
-  const custom_element = /^(?:[a-z][a-z0-9._]*:)?[a-z][a-z0-9._]*-[a-z0-9._-]+$/
+  /** @type {Set<string> | null} */
+  let paired_elements = null
 
   return scanTags(content, (tag) => {
-    if (tag.startsWith('</')) {
-      const name = tag.slice(2, -1)
-      return paired_elements.has(name)
+    if (tag.charCodeAt(1) === 47) {
+      if (paired_elements === null) return false
+      return paired_elements.has(tag.slice(2, -1))
     }
 
     const opening_tag = getOpeningTag(tag)
     if (!opening_tag) return false
 
-    const suffix_start = tag[opening_tag.name_end]
-    if (!(suffix_start === '>' || /\s/.test(suffix_start) || (suffix_start === '/' && tag[opening_tag.name_end + 1] === '>')))
+    const suffix_code = tag.charCodeAt(opening_tag.name_end)
+    if (!(
+      suffix_code === 62 ||
+      isWhitespaceAt(tag, opening_tag.name_end) ||
+      (suffix_code === 47 && tag.charCodeAt(opening_tag.name_end + 1) === 62)
+    )) {
       return false
+    }
 
-    if (standard_element.test(opening_tag.name)) return true
-    if (namespaced_element.test(opening_tag.name) || custom_element.test(opening_tag.name))
+    if (STANDARD_ELEMENT_REGEX.test(opening_tag.name)) return true
+    if (NAMESPACED_ELEMENT_REGEX.test(opening_tag.name) || CUSTOM_ELEMENT_REGEX.test(opening_tag.name)) {
+      if (paired_elements === null) paired_elements = new Set()
       paired_elements.add(opening_tag.name)
+    }
 
     return false
   })
@@ -172,7 +217,7 @@ const mergeObjects = (current, updates) => {
   let merged
   
   if (Array.isArray(current)) {
-    merged = structuredClone(current).concat(updates)
+    merged = current.length === 0 ? [...updates] : structuredClone(current).concat(updates)
   } else if (typeof current === 'object') {
     merged = { ...current }
     for (let key of Object.keys(updates)) {
@@ -356,6 +401,8 @@ export const unprotectContent = (html, constants = DEFAULT_CONSTANTS) => {
  * @returns {string}
  */
 export const unsetIgnoreAttribute = (html, constants = DEFAULT_CONSTANTS) => {
+  if (!html.includes(constants.ATTRIBUTE_IGNORE_PLACEHOLDER)) return html
+
   /* Regex to find opening tags and capture their attributes. */
   const tagRegex = /<([\w:\-]+)([^>]*)>/g
   const escapedIgnoreString = constants.ATTRIBUTE_IGNORE_PLACEHOLDER.replace(
@@ -465,7 +512,7 @@ export const validateConfig = (config) => {
  * @param {string} indent
  * @param {HtmlfyConstants} [constants]
  */
-export const wordWrap = (text, width, indent, constants = DEFAULT_CONSTANTS) => {
+export const wordWrap = (text, width, indent, constants) => {
   const words = text.trim().split(/\s+/)
   
   if (words.length === 0 || (words.length === 1 && words[0] === ''))
@@ -508,7 +555,7 @@ export const wordWrap = (text, width, indent, constants = DEFAULT_CONSTANTS) => 
 
   const result = lines.join("\n")
 
-  return protectContent(result, constants)
+  return constants ? protectContent(result, constants) : result
 }
 
 const IGNORE_MARKER_PREFIX = "___HTMLFY_SPECIAL_IGNORE_MARKER_"
@@ -530,29 +577,30 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
   const chunks = []
   let marker_id = 0
   let previous_end = 0
+  const len = html.length
 
   /** @type {{ name: string, content_start: number } | undefined} */
   let active_block
   let tag_start = -1
-  let quote = ''
+  let quote = 0
 
-  for (let index = 0; index < html.length; index++) {
-    const character = html[index]
-
+  for (let index = 0; index < len; index++) {
     if (active_block) {
-      if (character !== '<') continue
+      const next_lt = html.indexOf('<', index)
+      if (next_lt === -1) break
+      index = next_lt
 
       let closing_index = index + 1
-      while (/\s/.test(html[closing_index] || '')) closing_index++
-      if (html[closing_index] !== '/') continue
+      while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
+      if (html.charCodeAt(closing_index) !== 47) continue
 
       closing_index++
-      while (/\s/.test(html[closing_index] || '')) closing_index++
+      while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
       if (!html.startsWith(active_block.name, closing_index)) continue
 
       closing_index += active_block.name.length
-      while (/\s/.test(html[closing_index] || '')) closing_index++
-      if (html[closing_index] !== '>') continue
+      while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
+      if (html.charCodeAt(closing_index) !== 62) continue
 
       const marker = `${marker_prefix}${marker_id++}___`
       chunks.push(html.slice(previous_end, active_block.content_start), marker)
@@ -564,20 +612,25 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
     }
 
     if (tag_start === -1) {
-      if (character === '<') tag_start = index
+      const next_lt = html.indexOf('<', index)
+      if (next_lt === -1) break
+      tag_start = next_lt
+      index = next_lt
       continue
     }
 
-    if (quote) {
-      if (character === quote) quote = ''
+    const code = html.charCodeAt(index)
+
+    if (quote !== 0) {
+      if (code === quote) quote = 0
       continue
     }
 
-    if (character === '"' || character === "'") {
-      quote = character
-    } else if (character === '<') {
+    if (code === 34 || code === 39) {
+      quote = code
+    } else if (code === 60) {
       tag_start = index
-    } else if (character === '>') {
+    } else if (code === 62) {
       const opening_tag = getOpeningTag(html.slice(tag_start, index + 1))
       if (opening_tag && names.has(opening_tag.name)) {
         active_block = { name: opening_tag.name, content_start: index + 1 }
@@ -612,16 +665,19 @@ export function extractIgnoredBlocks(html, ignore) {
  * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
  */
 export function extractTextareaBlocks(html) {
-  return extractBlocks(html, new Set(['textarea']), TEXTAREA_MARKER_PREFIX, content => content
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#10;/g, '\n')
-    .replace(/&#13;/g, '\r')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/\s+/g, ' ')
-  )
+  return extractBlocks(html, TEXTAREA_TAG_SET, TEXTAREA_MARKER_PREFIX, content => {
+    if (content.includes('&')) {
+      content = content
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&#10;/g, '\n')
+        .replace(/&#13;/g, '\r')
+        .replace(/&nbsp;/g, ' ')
+    }
+    return content.replace(/\s+/g, ' ')
+  })
 }
 
 /**
