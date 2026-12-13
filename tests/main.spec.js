@@ -28,7 +28,7 @@ title="We need your email for verification." name="email" required><!--    This 
 <link:test>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.</link:test>
 <mg-card>Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.</mg-card>`
 
-const single_textarea_html = `<   textarea  >
+const single_textarea_html = `<textarea  >
 
 Did   you know that 3 >   2?
 
@@ -36,7 +36,15 @@ This is another paragraph.
 
 
 </  textarea   >`
-const textarea_html = `<   textarea  >
+const textarea_html = `<textarea  >
+
+Did   you know that 3 >   2?
+
+This is another paragraph.   
+
+
+</  textarea   ><textarea class="  more  stuff  ">    </textarea>`
+const spaced_textarea_html = `<   textarea  >
 
 Did   you know that 3 >   2?
 
@@ -847,7 +855,7 @@ test('Minify preserves whitespace around inner tags', () => {
 })
 
 test('Entify', () => {
-  expect(entify(textarea_html)).toBe(
+  expect(entify(spaced_textarea_html)).toBe(
     `<   textarea  >&#10;&#10;Did&nbsp;&nbsp;&nbsp;you&nbsp;know&nbsp;that&nbsp;3&nbsp;&gt;&nbsp;&nbsp;&nbsp;2?&#10;&#10;This&nbsp;is&nbsp;another&nbsp;paragraph.&nbsp;&nbsp;&nbsp;&#10;&#10;&#10;</  textarea   ><textarea class="  more  stuff  ">&nbsp;&nbsp;&nbsp;&nbsp;</textarea>`
   )
 })
@@ -857,7 +865,7 @@ test('Entify with plain text', () => {
 })
 
 test('Entify with minify', () => {
-  expect(entify(textarea_html, true)).toBe(
+  expect(entify(spaced_textarea_html, true)).toBe(
     `<textarea>&#10;&#10;Did&nbsp;&nbsp;&nbsp;you&nbsp;know&nbsp;that&nbsp;3&nbsp;&gt;&nbsp;&nbsp;&nbsp;2?&#10;&#10;This&nbsp;is&nbsp;another&nbsp;paragraph.&nbsp;&nbsp;&nbsp;&#10;&#10;&#10;</textarea><textarea class="more stuff">&nbsp;&nbsp;&nbsp;&nbsp;</textarea>`
   )
 })

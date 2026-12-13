@@ -22,6 +22,49 @@ export const createConstants = (ignore_with = CONFIG.ignore_with) => ({
 const DEFAULT_CONSTANTS = createConstants()
 
 /**
+ * @param {string} str
+ * @param {number} index
+ * @returns {boolean}
+ */
+const isWhitespaceAt = (str, index) => {
+  const code = str.charCodeAt(index)
+  if (code <= 32) return code === 32 || (code >= 9 && code <= 13)
+  if (code < 128) return false
+  return /\s/.test(str[index])
+}
+
+/**
+ * @param {number} code
+ * @returns {boolean}
+ */
+const isAsciiLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
+/**
+ * @param {number} code
+ * @returns {boolean}
+ */
+const isTagNameChar = (code) =>
+  (code >= 97 && code <= 122) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 48 && code <= 57) ||
+  code === 58 || code === 46 || code === 95 || code === 45
+
+const REGEX_SPECIAL_CHARS = /[.*+?^${}()|[\]\\]/g
+
+/**
+ * Escape regular expression metacharacters in a literal string.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+const escapeRegExp = (value) => value.replace(REGEX_SPECIAL_CHARS, '\\$&')
+
+const STANDARD_ELEMENT_REGEX = /^[A-Za-z][A-Za-z0-9]*$/
+const NAMESPACED_ELEMENT_REGEX = /^(?:[A-Za-z][A-Za-z0-9]*:)[A-Za-z][A-Za-z0-9]*$/
+const CUSTOM_ELEMENT_REGEX = /^(?:[a-z][a-z0-9._]*:)?[a-z][a-z0-9._]*-[a-z0-9._-]+$/
+const TEXTAREA_TAG_SET = new Set(['textarea'])
+
+/**
  * Visit complete tags without treating brackets inside quoted attributes as boundaries.
  * Returning true from the visitor stops the scan.
  *
@@ -30,27 +73,37 @@ const DEFAULT_CONSTANTS = createConstants()
  * @returns {boolean}
  */
 const scanTags = (content, visitor) => {
+  const len = content.length
   let tag_start = -1
-  let quote = ''
+  let quote = 0
 
-  for (let index = 0; index < content.length; index++) {
-    const character = content[index]
-
+  for (let index = 0; index < len; index++) {
     if (tag_start === -1) {
-      if (character === '<') tag_start = index
+      const next = content.indexOf('<', index)
+      if (next === -1) return false
+      if (content.startsWith('<!--', next)) {
+        const comment_end = content.indexOf('-->', next + 4)
+        if (comment_end === -1) return false
+        index = comment_end + 2
+        continue
+      }
+      tag_start = next
+      index = next
       continue
     }
 
-    if (quote) {
-      if (character === quote) quote = ''
+    const code = content.charCodeAt(index)
+
+    if (quote !== 0) {
+      if (code === quote) quote = 0
       continue
     }
 
-    if (character === '"' || character === "'") {
-      quote = character
-    } else if (character === '<') {
+    if (code === 34 || code === 39) {
+      quote = code
+    } else if (code === 60) {
       tag_start = index
-    } else if (character === '>') {
+    } else if (code === 62) {
       if (visitor(content.slice(tag_start, index + 1), tag_start, index + 1)) return true
       tag_start = -1
     }
@@ -61,22 +114,24 @@ const scanTags = (content, visitor) => {
 
 /**
  * Parse the name of an opening tag and return its end offset within the tag.
+ * Per HTML5 tag open state, the tag name must immediately follow '<'.
  *
  * @param {string} tag
  * @returns {{ name: string, name_end: number } | undefined}
  */
 const getOpeningTag = (tag) => {
-  let name_start = 1
-  while (/\s/.test(tag[name_start] || '')) name_start++
-  if (!/[A-Za-z]/.test(tag[name_start] || '')) return
+  const len = tag.length
+  if (len < 3 || !isAsciiLetter(tag.charCodeAt(1))) return
 
-  let name_end = name_start + 1
-  while (name_end < tag.length && !/[\s/>]/.test(tag[name_end])) name_end++
+  let name_end = 2
+  while (name_end < len) {
+    const code = tag.charCodeAt(name_end)
+    if (code === 47 || code === 62 || isWhitespaceAt(tag, name_end)) break
+    if (!isTagNameChar(code)) return
+    name_end++
+  }
 
-  const name = tag.slice(name_start, name_end)
-  if (!/^[A-Za-z][A-Za-z0-9:._-]*$/.test(name)) return
-
-  return { name, name_end }
+  return { name: tag.slice(1, name_end), name_end }
 }
 
 /**
@@ -129,27 +184,32 @@ export const transformOpeningTags = (content, transform) => {
  * @returns {boolean} A boolean.
  */
 export const isHtml = (content) => {
-  const paired_elements = new Set()
-  const standard_element = /^[A-Za-z][A-Za-z0-9]*$/
-  const namespaced_element = /^(?:[A-Za-z][A-Za-z0-9]*:)[A-Za-z][A-Za-z0-9]*$/
-  const custom_element = /^(?:[a-z][a-z0-9._]*:)?[a-z][a-z0-9._]*-[a-z0-9._-]+$/
+  /** @type {Set<string> | null} */
+  let paired_elements = null
 
   return scanTags(content, (tag) => {
-    if (tag.startsWith('</')) {
-      const name = tag.slice(2, -1)
-      return paired_elements.has(name)
+    if (tag.charCodeAt(1) === 47) {
+      if (paired_elements === null) return false
+      return paired_elements.has(tag.slice(2, -1))
     }
 
     const opening_tag = getOpeningTag(tag)
     if (!opening_tag) return false
 
-    const suffix_start = tag[opening_tag.name_end]
-    if (!(suffix_start === '>' || /\s/.test(suffix_start) || (suffix_start === '/' && tag[opening_tag.name_end + 1] === '>')))
+    const suffix_code = tag.charCodeAt(opening_tag.name_end)
+    if (!(
+      suffix_code === 62 ||
+      isWhitespaceAt(tag, opening_tag.name_end) ||
+      (suffix_code === 47 && tag.charCodeAt(opening_tag.name_end + 1) === 62)
+    )) {
       return false
+    }
 
-    if (standard_element.test(opening_tag.name)) return true
-    if (namespaced_element.test(opening_tag.name) || custom_element.test(opening_tag.name))
+    if (STANDARD_ELEMENT_REGEX.test(opening_tag.name)) return true
+    if (NAMESPACED_ELEMENT_REGEX.test(opening_tag.name) || CUSTOM_ELEMENT_REGEX.test(opening_tag.name)) {
+      if (paired_elements === null) paired_elements = new Set()
       paired_elements.add(opening_tag.name)
+    }
 
     return false
   })
@@ -172,15 +232,17 @@ const mergeObjects = (current, updates) => {
   let merged
   
   if (Array.isArray(current)) {
-    merged = structuredClone(current).concat(updates)
+    merged = current.length === 0 ? [...updates] : structuredClone(current).concat(updates)
   } else if (typeof current === 'object') {
     merged = { ...current }
     for (let key of Object.keys(updates)) {
-      if (typeof updates[key] !== 'object') {
-        merged[key] = updates[key]
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      const next = updates[key]
+      if (next === null || typeof next !== 'object') {
+        merged[key] = next
       } else {
         /* key is an object, run mergeObjects again. */
-        merged[key] = mergeObjects(merged[key] || {}, updates[key])
+        merged[key] = mergeObjects(merged[key] || {}, next)
       }
     }
   }
@@ -205,16 +267,14 @@ export const mergeConfig = (default_config, config) => {
  * @param {HtmlfyConstants} [constants]
  */
 export const protectAttributes = (html, constants = DEFAULT_CONSTANTS) => {
-  html = html.replace(/<[\w:\-]+([^>]*[^\/])>/g, (/** @type {string} */match, /** @type {any} */capture) => {
-    return match.replace(capture, (match) => {
-      return match
-        .replace(/\n/g, constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'nl!')
-        .replace(/\r/g, constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'cr!')
-        .replace(/\s/g, constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'ws!')
-    })
+  return transformOpeningTags(html, (tag, _name, name_end) => {
+    const attrs = tag.slice(name_end)
+    if (!/\s/.test(attrs)) return tag
+    return tag.slice(0, name_end) + attrs
+      .replace(/\n/g, constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'nl!')
+      .replace(/\r/g, constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'cr!')
+      .replace(/\s/g, constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'ws!')
   })
-
-  return html
 }
 
 /**
@@ -235,22 +295,20 @@ export const protectContent = (html, constants = DEFAULT_CONSTANTS) => {
  * @param {HtmlfyConstants} [constants]
  */
 export const finalProtectContent = (html, constants = DEFAULT_CONSTANTS) => {
-  const regex = /\s*<([a-zA-Z0-9:-]+)[^>]*>\n\s*<\/\1>(?=\n[ ]*[^\n]*__!i-£___£%__[^\n]*\n)(\n[ ]*\S[^\n]*\n)|<([a-zA-Z0-9:-]+)[^>]*>(?=\n[ ]*[^\n]*__!i-£___£%__[^\n]*\n)(\n[ ]*\S[^\n]*\n\s*)<\/\3>/g 
+  const escaped_placeholder = escapeRegExp(constants.CONTENT_IGNORE_PLACEHOLDER)
+  const regex = new RegExp(
+    `\\s*<([a-zA-Z0-9:-]+)[^>]*>\\n\\s*<\\/\\1>(?=\\n[ ]*[^\\n]*${escaped_placeholder}[^\\n]*\\n)(\\n[ ]*\\S[^\\n]*\\n)|<([a-zA-Z0-9:-]+)[^>]*>(?=\\n[ ]*[^\\n]*${escaped_placeholder}[^\\n]*\\n)(\\n[ ]*\\S[^\\n]*\\n\\s*)<\\/\\3>`,
+    'g'
+  )
 
-  return html
-    .replace(regex, (/** @type {string} */match, p1, p2, p3, p4) => {
-      const text_to_protect = p2 || p4
+  return html.replace(regex, (/** @type {string} */match, p1, p2, p3, p4) => {
+    const text_to_protect = p2 || p4
+    if (!text_to_protect) return match
 
-      if (!text_to_protect)
-        return match
-
-      const protected_text = text_to_protect
-       .replace(/\n/g, constants.CONTENT_IGNORE_PLACEHOLDER + 'nl!')
-       .replace(/\r/g, constants.CONTENT_IGNORE_PLACEHOLDER + 'cr!')
-       .replace(/\s/g, constants.CONTENT_IGNORE_PLACEHOLDER + "ws!")
-
-      return match.replace(text_to_protect, protected_text)
-    })
+    const protected_text = protectContent(text_to_protect, constants)
+    const offset = match.lastIndexOf(text_to_protect)
+    return match.slice(0, offset) + protected_text + match.slice(offset + text_to_protect.length)
+  })
 }
 
 /**
@@ -300,9 +358,9 @@ export const setIgnoreAttribute = (html, constants = DEFAULT_CONSTANTS) => {
  */
 export const trimify = (html, trim) => {
   for (let e = 0; e < trim.length; e++) {
-    /* Whitespace character must be escaped with '\' or RegExp() won't include it. */
-    const leading_whitespace = new RegExp(`(<${trim[e]}[^>]*>)\\s+`, "g")
-    const trailing_whitespace = new RegExp(`\\s+(</${trim[e]}>)`, "g")
+    const escaped_tag = escapeRegExp(trim[e])
+    const leading_whitespace = new RegExp(`(<${escaped_tag}(?:\\s[^>]*)?>)\\s+`, "g")
+    const trailing_whitespace = new RegExp(`\\s+(</${escaped_tag}>)`, "g")
 
     html = html
       .replace(leading_whitespace, '$1')
@@ -318,16 +376,28 @@ export const trimify = (html, trim) => {
  * @param {HtmlfyConstants} [constants]
  */
 export const unprotectAttributes = (html, constants = DEFAULT_CONSTANTS) => {
-  html = html.replace(/<[\w:\-]+([^>]*[^\/])>/g, (/** @type {string} */match, /** @type {any} */capture) => {
-    return match.replace(capture, (match) => {
-      return match
-        .replace(new RegExp(constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'nl!', "g"), '\n')
-        .replace(new RegExp(constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'cr!', "g"), '\r')
-        .replace(new RegExp(constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'ws!', "g"), ' ')
-    })
+  if (!html.includes(constants.ATTRIBUTE_IGNORE_PLACEHOLDER)) return html
+
+  const nl = constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'nl!'
+  const cr = constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'cr!'
+  const ws = constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'ws!'
+  const chunks = []
+  let previous_end = 0
+
+  scanTags(html, (tag, start, end) => {
+    if (tag.length < 3 || !isAsciiLetter(tag.charCodeAt(1))) return
+    if (!tag.includes(constants.ATTRIBUTE_IGNORE_PLACEHOLDER)) return
+
+    chunks.push(
+      html.slice(previous_end, start),
+      tag.replaceAll(nl, '\n').replaceAll(cr, '\r').replaceAll(ws, ' ')
+    )
+    previous_end = end
   })
 
-  return html
+  if (chunks.length === 0) return html
+  chunks.push(html.slice(previous_end))
+  return chunks.join('')
 }
 
 /**
@@ -336,16 +406,12 @@ export const unprotectAttributes = (html, constants = DEFAULT_CONSTANTS) => {
  * @param {HtmlfyConstants} [constants]
  */
 export const unprotectContent = (html, constants = DEFAULT_CONSTANTS) => {
-  html = html.replace(new RegExp(`.*${constants.CONTENT_IGNORE_PLACEHOLDER}[a-z]{2}!.*`, "g"), (/** @type {string} */match) => {
-    return match.replace(new RegExp(`${constants.CONTENT_IGNORE_PLACEHOLDER}[a-z]{2}!`, "g"), (match) => {
-      return match
-        .replace(new RegExp(constants.CONTENT_IGNORE_PLACEHOLDER + 'nl!', "g"), '\n')
-        .replace(new RegExp(constants.CONTENT_IGNORE_PLACEHOLDER + 'cr!', "g"), '\r')
-        .replace(new RegExp(constants.CONTENT_IGNORE_PLACEHOLDER + 'ws!', "g"), ' ')
-    })
-  })
+  if (!html.includes(constants.CONTENT_IGNORE_PLACEHOLDER)) return html
 
   return html
+    .replaceAll(constants.CONTENT_IGNORE_PLACEHOLDER + 'nl!', '\n')
+    .replaceAll(constants.CONTENT_IGNORE_PLACEHOLDER + 'cr!', '\r')
+    .replaceAll(constants.CONTENT_IGNORE_PLACEHOLDER + 'ws!', ' ')
 }
 
 /**
@@ -356,30 +422,16 @@ export const unprotectContent = (html, constants = DEFAULT_CONSTANTS) => {
  * @returns {string}
  */
 export const unsetIgnoreAttribute = (html, constants = DEFAULT_CONSTANTS) => {
-  /* Regex to find opening tags and capture their attributes. */
-  const tagRegex = /<([\w:\-]+)([^>]*)>/g
-  const escapedIgnoreString = constants.ATTRIBUTE_IGNORE_PLACEHOLDER.replace(
-    /[-\/\\^$*+?.()|[\]{}]/g,
-    "\\$&"
-  )
-  const ltPlaceholderRegex = new RegExp(escapedIgnoreString + "lt!", "g")
-  const gtPlaceholderRegex = new RegExp(escapedIgnoreString + "gt!", "g")
+  if (!html.includes(constants.ATTRIBUTE_IGNORE_PLACEHOLDER)) return html
 
-  return html.replace(
-    tagRegex,
-    (
-      /** @type {string} */ fullMatch,
-      /** @type {string} */ tagName,
-      /** @type {string} */ attributesCapture
-    ) => {
-      const processedAttributes = attributesCapture
-        .replace(ltPlaceholderRegex, "<")
-        .replace(gtPlaceholderRegex, ">")
+  const lt_placeholder = constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'lt!'
+  const gt_placeholder = constants.ATTRIBUTE_IGNORE_PLACEHOLDER + 'gt!'
 
-      /* Reconstruct the tag. */
-      return `<${tagName}${processedAttributes}>`
-    }
-  )
+  return transformOpeningTags(html, (tag, _name, name_end) => {
+    const attrs = tag.slice(name_end)
+    if (!attrs.includes(constants.ATTRIBUTE_IGNORE_PLACEHOLDER)) return tag
+    return tag.slice(0, name_end) + attrs.replaceAll(lt_placeholder, '<').replaceAll(gt_placeholder, '>')
+  })
 }
 
 /**
@@ -389,73 +441,79 @@ export const unsetIgnoreAttribute = (html, constants = DEFAULT_CONSTANTS) => {
  * @returns {import('htmlfy').Config} A validated config.
  */
 export const validateConfig = (config) => {
-  if (typeof config !== 'object') throw new Error('Config must be an object.')
+  if (config === null || typeof config !== 'object' || Array.isArray(config))
+    throw new Error('Config must be an object.')
 
-  config = { ...config }
-  
-  const default_config = { ...CONFIG }
-
-  const config_empty = !(
-    Object.hasOwn(config, 'content_wrap') ||
-    Object.hasOwn(config, 'ignore') || 
-    Object.hasOwn(config, 'ignore_with') || 
-    Object.hasOwn(config, 'strict') || 
-    Object.hasOwn(config, 'tab_size') || 
-    Object.hasOwn(config, 'tag_wrap') || 
-    Object.hasOwn(config, 'trim')
-  )
-
-  if (config_empty) {
-    return default_config
+  /** @type {import('htmlfy').Config} */
+  const validated = {
+    content_wrap: CONFIG.content_wrap,
+    ignore: [...CONFIG.ignore],
+    ignore_with: CONFIG.ignore_with,
+    strict: CONFIG.strict,
+    tab_size: CONFIG.tab_size,
+    tag_wrap: CONFIG.tag_wrap,
+    trim: [...CONFIG.trim],
   }
 
-  let tab_size = config.tab_size
-
-  if (tab_size) {
-    if (typeof tab_size !== 'number') throw new Error(`tab_size must be a number, not ${typeof config.tab_size}.`)
+  if (Object.hasOwn(config, 'tab_size') && config.tab_size !== undefined) {
+    let tab_size = config.tab_size
+    if (typeof tab_size !== 'number')
+      throw new Error(`tab_size must be a number, not ${typeof config.tab_size}.`)
 
     const safe = Number.isSafeInteger(tab_size)
-    if (!safe) throw new Error(`Tab size ${tab_size} is not safe. See https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger for more info.`)
+    if (!safe)
+      throw new Error(`Tab size ${tab_size} is not safe. See https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number/isSafeInteger for more info.`)
 
-    /** 
-     * Round down, just in case a safe floating point,
-     * like 4.0, was passed.
-     */
     tab_size = Math.floor(tab_size)
-    if (tab_size < 1 || tab_size > 16) throw new Error('Tab size out of range. Expecting 1 to 16.')
-  
-    config.tab_size = tab_size
+    if (tab_size < 1 || tab_size > 16)
+      throw new Error('Tab size out of range. Expecting 1 to 16.')
+
+    validated.tab_size = tab_size
   }
 
-  if (Object.hasOwn(config, 'content_wrap') && typeof config.content_wrap !== 'number')
-    throw new Error(`content_wrap config must be a number, not ${typeof config.content_wrap}.`)
+  if (Object.hasOwn(config, 'content_wrap') && config.content_wrap !== undefined) {
+    if (typeof config.content_wrap !== 'number')
+      throw new Error(`content_wrap config must be a number, not ${typeof config.content_wrap}.`)
+    if (!Number.isFinite(config.content_wrap) || config.content_wrap < 0)
+      throw new Error('content_wrap must be a non-negative finite number.')
+    validated.content_wrap = config.content_wrap
+  }
 
-  if (Object.hasOwn(config, 'ignore') && (!Array.isArray(config.ignore) || !config.ignore?.every((e) => typeof e === 'string')))
-    throw new Error('Ignore config must be an array of strings.')
+  if (Object.hasOwn(config, 'ignore') && config.ignore !== undefined) {
+    if (!Array.isArray(config.ignore) || !config.ignore.every((e) => typeof e === 'string'))
+      throw new Error('Ignore config must be an array of strings.')
+    validated.ignore = [...config.ignore]
+  }
 
-  if (Object.hasOwn(config, 'ignore_with')) {
+  if (Object.hasOwn(config, 'ignore_with') && config.ignore_with !== undefined) {
     if (typeof config.ignore_with !== 'string')
       throw new Error(`ignore_with must be a string, not ${typeof config.ignore_with}.`)
-    else if (config.ignore_with.startsWith('_'))
-      /**
-       * This negatively affects processing of preserved tag attributes,
-       * because tag names can end with an underscore, so the regex
-       * does not capture them.
-       */
+    if (config.ignore_with.startsWith('_'))
       throw new Error(`ignore_with cannot start with an underscore.`)
+    validated.ignore_with = config.ignore_with
   }
 
-  if (Object.hasOwn(config, 'strict') && typeof config.strict !== 'boolean')
-    throw new Error(`Strict config must be a boolean, not ${typeof config.strict}.`)
-  
-  if (Object.hasOwn(config, 'tag_wrap') && typeof config.tag_wrap !== 'number')
-    throw new Error(`tag_wrap config must be a number, not ${typeof config.tag_wrap}.`)
+  if (Object.hasOwn(config, 'strict') && config.strict !== undefined) {
+    if (typeof config.strict !== 'boolean')
+      throw new Error(`Strict config must be a boolean, not ${typeof config.strict}.`)
+    validated.strict = config.strict
+  }
 
-  if (Object.hasOwn(config, 'trim') && (!Array.isArray(config.trim) || !config.trim?.every((e) => typeof e === 'string')))
-    throw new Error('Trim config must be an array of strings.')
+  if (Object.hasOwn(config, 'tag_wrap') && config.tag_wrap !== undefined) {
+    if (typeof config.tag_wrap !== 'number')
+      throw new Error(`tag_wrap config must be a number, not ${typeof config.tag_wrap}.`)
+    if (!Number.isFinite(config.tag_wrap) || config.tag_wrap < 0)
+      throw new Error('tag_wrap must be a non-negative finite number.')
+    validated.tag_wrap = config.tag_wrap
+  }
 
-  return mergeConfig(default_config, config)
+  if (Object.hasOwn(config, 'trim') && config.trim !== undefined) {
+    if (!Array.isArray(config.trim) || !config.trim.every((e) => typeof e === 'string'))
+      throw new Error('Trim config must be an array of strings.')
+    validated.trim = [...config.trim]
+  }
 
+  return validated
 }
 
 /**
@@ -465,7 +523,7 @@ export const validateConfig = (config) => {
  * @param {string} indent
  * @param {HtmlfyConstants} [constants]
  */
-export const wordWrap = (text, width, indent, constants = DEFAULT_CONSTANTS) => {
+export const wordWrap = (text, width, indent, constants) => {
   const words = text.trim().split(/\s+/)
   
   if (words.length === 0 || (words.length === 1 && words[0] === ''))
@@ -508,13 +566,35 @@ export const wordWrap = (text, width, indent, constants = DEFAULT_CONSTANTS) => 
 
   const result = lines.join("\n")
 
-  return protectContent(result, constants)
+  return constants ? protectContent(result, constants) : result
 }
 
 const IGNORE_MARKER_PREFIX = "___HTMLFY_SPECIAL_IGNORE_MARKER_"
-const IGNORE_MARKER_REGEX = /___HTMLFY_SPECIAL_IGNORE_MARKER_\d+___/g
+const IGNORE_MARKER_REGEX = /___HTMLFY_SPECIAL_IGNORE_MARKER_(?:[a-z0-9]+_)?\d+___/g
 const TEXTAREA_MARKER_PREFIX = "___HTMLFY_TEXTAREA_MARKER_"
-const TEXTAREA_MARKER_REGEX = /___HTMLFY_TEXTAREA_MARKER_\d+___/g
+const TEXTAREA_MARKER_REGEX = /___HTMLFY_TEXTAREA_MARKER_(?:[a-z0-9]+_)?\d+___/g
+const NONCE_WORDS = new Uint32Array(2)
+
+/**
+ * Generate a per-call marker prefix guaranteed not to appear in the input HTML.
+ *
+ * @param {string} html
+ * @param {string} base_prefix
+ * @returns {string}
+ */
+const createUniqueMarkerPrefix = (html, base_prefix) => {
+  while (true) {
+    let nonce
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      globalThis.crypto.getRandomValues(NONCE_WORDS)
+      nonce = NONCE_WORDS[0].toString(36) + NONCE_WORDS[1].toString(36)
+    } else {
+      nonce = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+    }
+    const prefix = `${base_prefix}${nonce}_`
+    if (!html.includes(prefix)) return prefix
+  }
+}
 
 /**
  * Extract the contents of matching elements in one traversal.
@@ -528,33 +608,36 @@ const TEXTAREA_MARKER_REGEX = /___HTMLFY_TEXTAREA_MARKER_\d+___/g
 const extractBlocks = (html, names, marker_prefix, transform = content => content) => {
   const extracted_blocks = new Map()
   const chunks = []
+  let unique_prefix = ''
   let marker_id = 0
   let previous_end = 0
+  const len = html.length
 
   /** @type {{ name: string, content_start: number } | undefined} */
   let active_block
   let tag_start = -1
-  let quote = ''
+  let quote = 0
 
-  for (let index = 0; index < html.length; index++) {
-    const character = html[index]
-
+  for (let index = 0; index < len; index++) {
     if (active_block) {
-      if (character !== '<') continue
+      const next_lt = html.indexOf('<', index)
+      if (next_lt === -1) break
+      index = next_lt
 
       let closing_index = index + 1
-      while (/\s/.test(html[closing_index] || '')) closing_index++
-      if (html[closing_index] !== '/') continue
+      while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
+      if (html.charCodeAt(closing_index) !== 47) continue
 
       closing_index++
-      while (/\s/.test(html[closing_index] || '')) closing_index++
-      if (!html.startsWith(active_block.name, closing_index)) continue
+      while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
+      if (html.slice(closing_index, closing_index + active_block.name.length).toLowerCase() !== active_block.name) continue
 
       closing_index += active_block.name.length
-      while (/\s/.test(html[closing_index] || '')) closing_index++
-      if (html[closing_index] !== '>') continue
+      while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
+      if (html.charCodeAt(closing_index) !== 62) continue
 
-      const marker = `${marker_prefix}${marker_id++}___`
+      if (!unique_prefix) unique_prefix = createUniqueMarkerPrefix(html, marker_prefix)
+      const marker = `${unique_prefix}${marker_id++}___`
       chunks.push(html.slice(previous_end, active_block.content_start), marker)
       extracted_blocks.set(marker, transform(html.slice(active_block.content_start, index)))
       previous_end = index
@@ -564,23 +647,37 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
     }
 
     if (tag_start === -1) {
-      if (character === '<') tag_start = index
+      const next_lt = html.indexOf('<', index)
+      if (next_lt === -1) break
+      if (html.startsWith('<!--', next_lt)) {
+        const comment_end = html.indexOf('-->', next_lt + 4)
+        if (comment_end === -1) break
+        index = comment_end + 2
+        continue
+      }
+      tag_start = next_lt
+      index = next_lt
       continue
     }
 
-    if (quote) {
-      if (character === quote) quote = ''
+    const code = html.charCodeAt(index)
+
+    if (quote !== 0) {
+      if (code === quote) quote = 0
       continue
     }
 
-    if (character === '"' || character === "'") {
-      quote = character
-    } else if (character === '<') {
+    if (code === 34 || code === 39) {
+      quote = code
+    } else if (code === 60) {
       tag_start = index
-    } else if (character === '>') {
-      const opening_tag = getOpeningTag(html.slice(tag_start, index + 1))
-      if (opening_tag && names.has(opening_tag.name)) {
-        active_block = { name: opening_tag.name, content_start: index + 1 }
+    } else if (code === 62) {
+      if (html.charCodeAt(index - 1) !== 47) {
+        const opening_tag = getOpeningTag(html.slice(tag_start, index + 1))
+        const lower_name = opening_tag?.name.toLowerCase()
+        if (lower_name && names.has(lower_name)) {
+          active_block = { name: lower_name, content_start: index + 1 }
+        }
       }
       tag_start = -1
     }
@@ -602,7 +699,7 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
  * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
  */
 export function extractIgnoredBlocks(html, ignore) {
-  return extractBlocks(html, new Set(ignore), IGNORE_MARKER_PREFIX)
+  return extractBlocks(html, new Set(ignore.map(name => name.toLowerCase())), IGNORE_MARKER_PREFIX)
 }
 
 /**
@@ -612,16 +709,7 @@ export function extractIgnoredBlocks(html, ignore) {
  * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
  */
 export function extractTextareaBlocks(html) {
-  return extractBlocks(html, new Set(['textarea']), TEXTAREA_MARKER_PREFIX, content => content
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#10;/g, '\n')
-    .replace(/&#13;/g, '\r')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/\s+/g, ' ')
-  )
+  return extractBlocks(html, TEXTAREA_TAG_SET, TEXTAREA_MARKER_PREFIX, content => content.replace(/\s+/g, ' '))
 }
 
 /**
@@ -632,6 +720,7 @@ export function extractTextareaBlocks(html) {
  * @returns 
  */
 export function reinsertIgnoredBlocks(html_with_markers, extracted_map) {
+  if (extracted_map.size === 0) return html_with_markers
   return html_with_markers.replace(IGNORE_MARKER_REGEX, marker => extracted_map.get(marker) ?? marker)
 }
 
@@ -643,10 +732,11 @@ export function reinsertIgnoredBlocks(html_with_markers, extracted_map) {
  * @returns {string}
  */
 export function reinsertTextareaBlocks(html_with_markers, extracted_map) {
+  if (extracted_map.size === 0) return html_with_markers
   return html_with_markers.replace(TEXTAREA_MARKER_REGEX, marker => extracted_map.get(marker) ?? marker)
 }
 
-const void_element_regex = new RegExp(`<(${VOID_ELEMENTS.join("|")})(?:\\s(?:[^/>]|/(?!>))*)*>`, 'g')
+const VOID_ELEMENT_SET = new Set(VOID_ELEMENTS)
 
 /**
  * Add a placeholder for void elements that are not self-closing.
@@ -654,14 +744,13 @@ const void_element_regex = new RegExp(`<(${VOID_ELEMENTS.join("|")})(?:\\s(?:[^/
  * 
  * @param {string} html
  * @param {HtmlfyConstants} [constants]
- * @returns 
+ * @returns {string}
  */
 export function setSelfClosing(html, constants = DEFAULT_CONSTANTS) {
-  return html.replace(
-    // match only void elements that are not self-closing
-    void_element_regex,
-    match => match.replace(/>$/, constants.SELF_CLOSING_PLACEHOLDER)
-  )
+  return transformOpeningTags(html, (tag, name) => {
+    if (!VOID_ELEMENT_SET.has(name.toLowerCase()) || tag.endsWith('/>')) return tag
+    return `${tag.slice(0, -1)}${constants.SELF_CLOSING_PLACEHOLDER}`
+  })
 }
 
 /**
@@ -669,8 +758,8 @@ export function setSelfClosing(html, constants = DEFAULT_CONSTANTS) {
  * 
  * @param {string} html
  * @param {HtmlfyConstants} [constants]
- * @returns 
+ * @returns {string}
  */
 export function unsetSelfClosing(html, constants = DEFAULT_CONSTANTS) {
-  return html.replace(constants.SELF_CLOSING_PLACEHOLDER, ">")
+  return html.replaceAll(constants.SELF_CLOSING_PLACEHOLDER, ">")
 }
