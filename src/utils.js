@@ -37,7 +37,81 @@ const isWhitespaceAt = (str, index) => {
  * @param {number} code
  * @returns {boolean}
  */
-const isAsciiLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+export const isAsciiLetter = (code) => (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+
+/**
+ * Check whether str.slice(start, start + len) matches an HTML void element name (case-insensitive ASCII)
+ * without allocating substrings.
+ *
+ * @param {string} str
+ * @param {number} start
+ * @param {number} len
+ * @returns {boolean}
+ */
+export const isVoidTagAt = (str, start, len) => {
+  const c0 = str.charCodeAt(start) | 32
+  switch (len) {
+    case 2: {
+      const c1 = str.charCodeAt(start + 1) | 32
+      return (c0 === 98 && c1 === 114) || (c0 === 104 && c1 === 114)
+    }
+    case 3: {
+      const c1 = str.charCodeAt(start + 1) | 32
+      const c2 = str.charCodeAt(start + 2) | 32
+      return (c0 === 99 && c1 === 111 && c2 === 108) ||
+        (c0 === 105 && c1 === 109 && c2 === 103) ||
+        (c0 === 119 && c1 === 98 && c2 === 114)
+    }
+    case 4: {
+      const c1 = str.charCodeAt(start + 1) | 32
+      const c2 = str.charCodeAt(start + 2) | 32
+      const c3 = str.charCodeAt(start + 3) | 32
+      return (c0 === 97 && c1 === 114 && c2 === 101 && c3 === 97) ||
+        (c0 === 98 && c1 === 97 && c2 === 115 && c3 === 101) ||
+        (c0 === 108 && c1 === 105 && c2 === 110 && c3 === 107) ||
+        (c0 === 109 && c1 === 101 && c2 === 116 && c3 === 97)
+    }
+    case 5: {
+      const c1 = str.charCodeAt(start + 1) | 32
+      const c2 = str.charCodeAt(start + 2) | 32
+      const c3 = str.charCodeAt(start + 3) | 32
+      const c4 = str.charCodeAt(start + 4) | 32
+      return (c0 === 101 && c1 === 109 && c2 === 98 && c3 === 101 && c4 === 100) ||
+        (c0 === 105 && c1 === 110 && c2 === 112 && c3 === 117 && c4 === 116) ||
+        (c0 === 112 && c1 === 97 && c2 === 114 && c3 === 97 && c4 === 109) ||
+        (c0 === 116 && c1 === 114 && c2 === 97 && c3 === 99 && c4 === 107)
+    }
+    case 6:
+      return c0 === 115 &&
+        (str.charCodeAt(start + 1) | 32) === 111 &&
+        (str.charCodeAt(start + 2) | 32) === 117 &&
+        (str.charCodeAt(start + 3) | 32) === 114 &&
+        (str.charCodeAt(start + 4) | 32) === 99 &&
+        (str.charCodeAt(start + 5) | 32) === 101
+    default:
+      return false
+  }
+}
+
+/**
+ * Case-insensitive ASCII comparison of str at `start` against a lowercase ASCII literal
+ * without allocating substrings.
+ *
+ * @param {string} str
+ * @param {number} start
+ * @param {string} lower
+ * @returns {boolean}
+ */
+export const eqLowerAt = (str, start, lower) => {
+  const len = lower.length
+  if (start + len > str.length) return false
+  for (let i = 0; i < len; i++) {
+    const c = str.charCodeAt(start + i)
+    const lc = lower.charCodeAt(i)
+    if (c !== lc && (c < 65 || c > 90 || c + 32 !== lc)) return false
+  }
+  return true
+}
 
 /**
  * @param {number} code
@@ -62,7 +136,6 @@ const escapeRegExp = (value) => value.replace(REGEX_SPECIAL_CHARS, '\\$&')
 const STANDARD_ELEMENT_REGEX = /^[A-Za-z][A-Za-z0-9]*$/
 const NAMESPACED_ELEMENT_REGEX = /^(?:[A-Za-z][A-Za-z0-9]*:)[A-Za-z][A-Za-z0-9]*$/
 const CUSTOM_ELEMENT_REGEX = /^(?:[a-z][a-z0-9._]*:)?[a-z][a-z0-9._]*-[a-z0-9._-]+$/
-const TEXTAREA_TAG_SET = new Set(['textarea'])
 
 /**
  * Visit complete tags without treating brackets inside quoted attributes as boundaries.
@@ -357,17 +430,16 @@ export const setIgnoreAttribute = (html, constants = DEFAULT_CONSTANTS) => {
  * @returns {string}
  */
 export const trimify = (html, trim) => {
-  for (let e = 0; e < trim.length; e++) {
-    const escaped_tag = escapeRegExp(trim[e])
-    const leading_whitespace = new RegExp(`(<${escaped_tag}(?:\\s[^>]*)?>)\\s+`, "g")
-    const trailing_whitespace = new RegExp(`\\s+(</${escaped_tag}>)`, "g")
-
-    html = html
-      .replace(leading_whitespace, '$1')
-      .replace(trailing_whitespace, '$1')
-  }
+  if (trim.length === 0) return html
+  const escaped = trim.length === 1
+    ? escapeRegExp(trim[0])
+    : trim.map(escapeRegExp).join('|')
+  const leading_whitespace = new RegExp(`(<(?:${escaped})(?:\\s[^>]*)?>)\\s+`, 'g')
+  const trailing_whitespace = new RegExp(`\\s+(</(?:${escaped})>)`, 'g')
 
   return html
+    .replace(leading_whitespace, '$1')
+    .replace(trailing_whitespace, '$1')
 }
 
 /**
@@ -597,29 +669,131 @@ const createUniqueMarkerPrefix = (html, base_prefix) => {
 }
 
 /**
- * Extract the contents of matching elements in one traversal.
+ * Parse the end offset of an opening tag name directly within `content`.
+ * Returns -1 if the range does not start with a valid opening tag.
  *
- * @param {string} html
- * @param {Set<string>} names
- * @param {string} marker_prefix
- * @param {(content: string) => string} [transform]
- * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
+ * @param {string} content
+ * @param {number} start
+ * @param {number} end
+ * @returns {number}
  */
-const extractBlocks = (html, names, marker_prefix, transform = content => content) => {
-  const extracted_blocks = new Map()
-  const chunks = []
-  let unique_prefix = ''
-  let marker_id = 0
-  let previous_end = 0
-  const len = html.length
+export const getOpeningTagNameEnd = (content, start, end) => {
+  if (end - start < 3 || !isAsciiLetter(content.charCodeAt(start + 1))) return -1
 
-  /** @type {{ name: string, content_start: number } | undefined} */
-  let active_block
+  let name_end = start + 2
+  while (name_end < end) {
+    const code = content.charCodeAt(name_end)
+    if (code === 47 || code === 62 || isWhitespaceAt(content, name_end)) break
+    if (!isTagNameChar(code)) return -1
+    name_end++
+  }
+
+  return name_end
+}
+
+/**
+ * Transform complete opening tags by range, skipping closing tags and avoiding
+ * substring allocations for unmodified tags.
+ *
+ * @param {string} content
+ * @param {(content: string, start: number, end: number, name_end: number) => string | undefined} transform
+ * @returns {string}
+ */
+export const transformOpeningTagRanges = (content, transform) => {
+  const len = content.length
+  /** @type {string[] | null} */
+  let chunks = null
+  let previous_end = 0
   let tag_start = -1
   let quote = 0
 
   for (let index = 0; index < len; index++) {
-    if (active_block) {
+    if (tag_start === -1) {
+      const next = content.indexOf('<', index)
+      if (next === -1) break
+      const c1 = content.charCodeAt(next + 1)
+      if (c1 === 33 && content.startsWith('<!--', next)) {
+        const comment_end = content.indexOf('-->', next + 4)
+        if (comment_end === -1) break
+        index = comment_end + 2
+        continue
+      }
+      if (c1 === 47) {
+        let ci = next + 2
+        while (ci < len) {
+          const cc = content.charCodeAt(ci)
+          if (cc === 62) { index = ci; break }
+          if (cc === 60) { index = ci - 1; break }
+          ci++
+        }
+        if (ci >= len) break
+        continue
+      }
+      tag_start = next
+      index = next
+      continue
+    }
+
+    const code = content.charCodeAt(index)
+
+    if (quote !== 0) {
+      if (code === quote) quote = 0
+      continue
+    }
+
+    if (code === 34 || code === 39) {
+      quote = code
+    } else if (code === 60) {
+      tag_start = index
+    } else if (code === 62) {
+      const end = index + 1
+      const name_end = getOpeningTagNameEnd(content, tag_start, end)
+      if (name_end !== -1) {
+        const replacement = transform(content, tag_start, end, name_end)
+        if (replacement !== undefined) {
+          if (chunks === null) chunks = []
+          chunks.push(content.slice(previous_end, tag_start), replacement)
+          previous_end = end
+        }
+      }
+      tag_start = -1
+    }
+  }
+
+  if (chunks === null) return content
+  chunks.push(content.slice(previous_end))
+  return chunks.join('')
+}
+
+/**
+ * Extract the contents of matching elements in one traversal.
+ *
+ * @param {string} html
+ * @param {Set<string> | null} names
+ * @param {string | null} single_name
+ * @param {string} marker_prefix
+ * @param {(content: string) => string} [transform]
+ * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
+ */
+const extractBlocks = (html, names, single_name, marker_prefix, transform = content => content) => {
+  const extracted_blocks = new Map()
+  /** @type {string[] | null} */
+  let chunks = null
+  let unique_prefix = ''
+  let marker_id = 0
+  let previous_end = 0
+  const len = html.length
+  const single_len = single_name !== null ? single_name.length : 0
+
+  /** @type {string | undefined} */
+  let active_name
+  let active_name_len = 0
+  let active_content_start = -1
+  let tag_start = -1
+  let quote = 0
+
+  for (let index = 0; index < len; index++) {
+    if (active_name !== undefined) {
       const next_lt = html.indexOf('<', index)
       if (next_lt === -1) break
       index = next_lt
@@ -630,18 +804,20 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
 
       closing_index++
       while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
-      if (html.slice(closing_index, closing_index + active_block.name.length).toLowerCase() !== active_block.name) continue
+      if (!eqLowerAt(html, closing_index, active_name)) continue
 
-      closing_index += active_block.name.length
+      closing_index += active_name_len
       while (closing_index < len && isWhitespaceAt(html, closing_index)) closing_index++
       if (html.charCodeAt(closing_index) !== 62) continue
 
       if (!unique_prefix) unique_prefix = createUniqueMarkerPrefix(html, marker_prefix)
       const marker = `${unique_prefix}${marker_id++}___`
-      chunks.push(html.slice(previous_end, active_block.content_start), marker)
-      extracted_blocks.set(marker, transform(html.slice(active_block.content_start, index)))
+      if (chunks === null) chunks = []
+      chunks.push(html.slice(previous_end, active_content_start), marker)
+      extracted_blocks.set(marker, transform(html.slice(active_content_start, index)))
       previous_end = index
-      active_block = undefined
+      active_name = undefined
+      active_content_start = -1
       index = closing_index
       continue
     }
@@ -649,10 +825,22 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
     if (tag_start === -1) {
       const next_lt = html.indexOf('<', index)
       if (next_lt === -1) break
-      if (html.startsWith('<!--', next_lt)) {
+      const c1 = html.charCodeAt(next_lt + 1)
+      if (c1 === 33 && html.startsWith('<!--', next_lt)) {
         const comment_end = html.indexOf('-->', next_lt + 4)
         if (comment_end === -1) break
         index = comment_end + 2
+        continue
+      }
+      if (c1 === 47) {
+        let ci = next_lt + 2
+        while (ci < len) {
+          const cc = html.charCodeAt(ci)
+          if (cc === 62) { index = ci; break }
+          if (cc === 60) { index = ci - 1; break }
+          ci++
+        }
+        if (ci >= len) break
         continue
       }
       tag_start = next_lt
@@ -673,17 +861,31 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
       tag_start = index
     } else if (code === 62) {
       if (html.charCodeAt(index - 1) !== 47) {
-        const opening_tag = getOpeningTag(html.slice(tag_start, index + 1))
-        const lower_name = opening_tag?.name.toLowerCase()
-        if (lower_name && names.has(lower_name)) {
-          active_block = { name: lower_name, content_start: index + 1 }
+        const name_end = getOpeningTagNameEnd(html, tag_start, index + 1)
+        if (name_end !== -1) {
+          const name_start = tag_start + 1
+          const name_len = name_end - name_start
+          if (single_name !== null) {
+            if (name_len === single_len && eqLowerAt(html, name_start, single_name)) {
+              active_name = single_name
+              active_name_len = single_len
+              active_content_start = index + 1
+            }
+          } else if (names !== null) {
+            const lower_name = html.slice(name_start, name_end).toLowerCase()
+            if (names.has(lower_name)) {
+              active_name = lower_name
+              active_name_len = lower_name.length
+              active_content_start = index + 1
+            }
+          }
         }
       }
       tag_start = -1
     }
   }
 
-  if (extracted_blocks.size === 0)
+  if (chunks === null)
     return { html_with_markers: html, extracted_map: extracted_blocks }
 
   chunks.push(html.slice(previous_end))
@@ -699,7 +901,10 @@ const extractBlocks = (html, names, marker_prefix, transform = content => conten
  * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
  */
 export function extractIgnoredBlocks(html, ignore) {
-  return extractBlocks(html, new Set(ignore.map(name => name.toLowerCase())), IGNORE_MARKER_PREFIX)
+  if (ignore.length === 1) {
+    return extractBlocks(html, null, ignore[0].toLowerCase(), IGNORE_MARKER_PREFIX)
+  }
+  return extractBlocks(html, new Set(ignore.map(name => name.toLowerCase())), null, IGNORE_MARKER_PREFIX)
 }
 
 /**
@@ -709,7 +914,7 @@ export function extractIgnoredBlocks(html, ignore) {
  * @returns {{ html_with_markers: string, extracted_map: Map<string,string> }}
  */
 export function extractTextareaBlocks(html) {
-  return extractBlocks(html, TEXTAREA_TAG_SET, TEXTAREA_MARKER_PREFIX, content => content.replace(/\s+/g, ' '))
+  return extractBlocks(html, null, 'textarea', TEXTAREA_MARKER_PREFIX, content => content.replace(/\s+/g, ' '))
 }
 
 /**
