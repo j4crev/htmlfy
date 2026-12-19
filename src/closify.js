@@ -1,7 +1,4 @@
-import { VOID_ELEMENTS } from "./constants.js"
-import { isHtml } from "./utils.js"
-
-const VOID_ELEMENT_SET = new Set(VOID_ELEMENTS)
+import { isHtml, isVoidTagAt } from "./utils.js"
 
 /**
  * @param {number} code
@@ -12,36 +9,6 @@ const isClosifyNameChar = (code) =>
   (code >= 65 && code <= 90) ||
   (code >= 48 && code <= 57) ||
   code === 45 || code === 58
-
-/**
- * Find the closing '>' of a tag starting at `start`, ignoring '>' inside quoted attributes.
- * Returns -1 if unclosed or interrupted by an unquoted '<'.
- *
- * @param {string} html
- * @param {number} start
- * @returns {{ end: number, restart: number }}
- */
-const findTagEnd = (html, start) => {
-  const len = html.length
-  let quote = 0
-
-  for (let i = start + 1; i < len; i++) {
-    const c = html.charCodeAt(i)
-    if (quote !== 0) {
-      if (c === quote) quote = 0
-      continue
-    }
-    if (c === 34 || c === 39) {
-      quote = c
-    } else if (c === 60) {
-      return { end: -1, restart: i }
-    } else if (c === 62) {
-      return { end: i, restart: -1 }
-    }
-  }
-
-  return { end: -1, restart: -1 }
-}
 
 /**
  * Ensure void elements are "self-closing".
@@ -56,20 +23,60 @@ const findTagEnd = (html, start) => {
 export const closify = (html) => {
   if (!isHtml(html)) return html
 
+  const len = html.length
   /** @type {string[] | null} */
   let chunks = null
   let last = 0
   let pos = html.indexOf('<')
 
   while (pos !== -1) {
-    if (html.startsWith('<!--', pos)) {
+    const c1 = html.charCodeAt(pos + 1)
+
+    if (c1 === 47) {
+      let ci = pos + 2
+      while (ci < len) {
+        const cc = html.charCodeAt(ci)
+        if (cc === 62) {
+          pos = html.indexOf('<', ci + 1)
+          break
+        }
+        if (cc === 60) {
+          pos = ci
+          break
+        }
+        ci++
+      }
+      if (ci >= len) break
+      continue
+    }
+
+    if (c1 === 33 && html.startsWith('<!--', pos)) {
       const comment_end = html.indexOf('-->', pos + 4)
       if (comment_end === -1) break
       pos = html.indexOf('<', comment_end + 3)
       continue
     }
 
-    const { end, restart } = findTagEnd(html, pos)
+    let quote = 0
+    let end = -1
+    let restart = -1
+    for (let i = pos + 1; i < len; i++) {
+      const c = html.charCodeAt(i)
+      if (quote !== 0) {
+        if (c === quote) quote = 0
+        continue
+      }
+      if (c === 34 || c === 39) {
+        quote = c
+      } else if (c === 60) {
+        restart = i
+        break
+      } else if (c === 62) {
+        end = i
+        break
+      }
+    }
+
     if (end === -1) {
       if (restart !== -1) {
         pos = restart
@@ -83,8 +90,7 @@ export const closify = (html) => {
 
     if (name_end > pos + 1) {
       const name_len = name_end - (pos + 1)
-      const name = html.slice(pos + 1, name_end)
-      const is_void = name_len >= 2 && name_len <= 6 && VOID_ELEMENT_SET.has(name.toLowerCase())
+      const is_void = name_len >= 2 && name_len <= 6 && isVoidTagAt(html, pos + 1, name_len)
 
       if (is_void) {
         if (html.charCodeAt(end - 1) !== 47) {
@@ -95,7 +101,7 @@ export const closify = (html) => {
       } else if (html.charCodeAt(end - 1) === 47) {
         const cut = end - 2 >= name_end && html.charCodeAt(end - 2) <= 32 ? end - 2 : end - 1
         if (chunks === null) chunks = []
-        chunks.push(html.slice(last, cut), `></${name}>`)
+        chunks.push(html.slice(last, cut), `></${html.slice(pos + 1, name_end)}>`)
         last = end + 1
       }
     }

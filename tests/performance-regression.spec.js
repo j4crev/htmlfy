@@ -112,3 +112,21 @@ test('Minify preserves escaped HTML entities inside textarea without decoding', 
   expect(minify(html)).toBe(html)
   expect(prettify(html)).toBe(html)
 })
+
+test('Prettify tag_wrap handles unclosed and closed comments in linear time without wrapping them', () => {
+  const unclosed = '<div><!-- <a ' + 'x'.repeat(8_000)
+  const start = performance.now()
+  prettify(unclosed, { tag_wrap: 40 })
+  expect(performance.now() - start).toBeLessThan(100)
+
+  const closed = '<div><!-- <a href="one" data-long="1234567890" title="example"> --></div>'
+  expect(prettify(closed, { tag_wrap: 20 })).toBe(
+    '<div>\n  <!-- <a href="one" data-long="1234567890" title="example">-->\n</div>'
+  )
+})
+
+test('Closing-tag fast skip does not swallow malformed adjacent opening tags', () => {
+  const { html_with_markers, extracted_map } = extractIgnoredBlocks('</div<pre>  keep  </pre>', ['pre'])
+  expect(extracted_map.size).toBe(1)
+  expect(reinsertIgnoredBlocks(html_with_markers, extracted_map)).toBe('</div<pre>  keep  </pre>')
+})

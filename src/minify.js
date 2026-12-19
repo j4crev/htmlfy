@@ -4,7 +4,7 @@ import {
   isHtml,
   reinsertIgnoredBlocks,
   reinsertTextareaBlocks,
-  transformOpeningTags,
+  transformOpeningTagRanges,
   validateConfig
 } from "./utils.js"
 
@@ -28,6 +28,28 @@ const isNonWhitespaceAt = (str, index) => {
   if (code < 128) return true
   return !/\s/.test(str[index])
 }
+
+/**
+ * @param {string} str
+ * @param {number} index
+ * @returns {boolean}
+ */
+const isWhitespaceAt = (str, index) => {
+  const code = str.charCodeAt(index)
+  if (code <= 32) return code === 32 || (code >= 9 && code <= 13)
+  if (code < 128) return false
+  return /\s/.test(str[index])
+}
+
+/**
+ * @param {number} code
+ * @returns {boolean}
+ */
+const isMinifyAttrNameChar = (code) =>
+  (code >= 97 && code <= 122) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 48 && code <= 57) ||
+  code === 95 || code === 45
 
 /**
  * Minify HTML using configuration already validated by the caller.
@@ -146,71 +168,77 @@ const minifyHtml = (html, validated_config, extract_ignored) => {
   // Trim spaces around unquoted equals signs inside opening tags only (`attr = "value"` -> `attr="value"`),
   // leaving visible text nodes and quoted attribute values untouched.
   if (html.includes(' = ')) {
-    html = transformOpeningTags(html, (tag, _name, name_end) => {
-      if (!tag.includes(' = ', name_end)) return tag
-      const chunks = []
-      let previous_end = 0
+    html = transformOpeningTagRanges(html, (content, start, end, name_end) => {
+      const first_eq = content.indexOf(' = ', name_end)
+      if (first_eq === -1 || first_eq + 2 >= end) return undefined
+      /** @type {string[] | null} */
+      let chunks = null
+      let previous_end = start
       let quote = 0
+      const limit = end - 1
 
-      for (let i = name_end; i < tag.length - 1; i++) {
-        const c = tag.charCodeAt(i)
+      for (let i = name_end; i < limit; i++) {
+        const c = content.charCodeAt(i)
         if (quote !== 0) {
           if (c === quote) quote = 0
           continue
         }
         if (c === 34 || c === 39) {
           quote = c
-        } else if (c === 61 && i > name_end && tag.charCodeAt(i - 1) === 32 && tag.charCodeAt(i + 1) === 32) {
-          chunks.push(tag.slice(previous_end, i - 1), '=')
+        } else if (c === 61 && i > name_end && content.charCodeAt(i - 1) === 32 && content.charCodeAt(i + 1) === 32) {
+          if (chunks === null) chunks = []
+          chunks.push(content.slice(previous_end, i - 1), '=')
           previous_end = i + 2
           i++
         }
       }
 
-      if (chunks.length === 0) return tag
-      chunks.push(tag.slice(previous_end))
+      if (chunks === null) return undefined
+      chunks.push(content.slice(previous_end, end))
       return chunks.join('')
     })
   }
 
   // Trim whitespace inside quoted attribute values when any are padded.
   if (RE_PADDED_ATTR.test(html)) {
-    html = transformOpeningTags(html, (tag, name, name_end) => {
-      const chunks = []
-      let previous_end = 0
+    html = transformOpeningTagRanges(html, (content, start, end, name_end) => {
+      const limit = end - 1
+      /** @type {string[] | null} */
+      let chunks = null
+      let previous_end = start
       let index = name_end
 
-      while (index < tag.length - 1) {
-        while (/\s/.test(tag[index] || '')) index++
+      while (index < limit) {
+        while (index < limit && isWhitespaceAt(content, index)) index++
 
         const attribute_start = index
-        while (/[a-zA-Z0-9_-]/.test(tag[index] || '')) index++
-        if (index === attribute_start || tag[index] !== '=') {
+        while (index < limit && isMinifyAttrNameChar(content.charCodeAt(index))) index++
+        if (index === attribute_start || content.charCodeAt(index) !== 61) {
           index++
           continue
         }
 
-        const quote = tag[index + 1]
-        if (quote !== '"' && quote !== "'") {
+        const q = content.charCodeAt(index + 1)
+        if (q !== 34 && q !== 39) {
           index++
           continue
         }
 
         const value_start = index + 2
-        const value_end = tag.indexOf(quote, value_start)
-        if (value_end === -1) break
+        const value_end = content.indexOf(q === 34 ? '"' : "'", value_start)
+        if (value_end === -1 || value_end >= end) break
 
-        const value = tag.slice(value_start, value_end)
-        const trimmed_value = value.trim()
-        if (trimmed_value !== value) {
-          chunks.push(tag.slice(previous_end, value_start), trimmed_value)
+        if (value_start < value_end && (isWhitespaceAt(content, value_start) || isWhitespaceAt(content, value_end - 1))) {
+          const trimmed_value = content.slice(value_start, value_end).trim()
+          if (chunks === null) chunks = []
+          chunks.push(content.slice(previous_end, value_start), trimmed_value)
           previous_end = value_end
         }
         index = value_end + 1
       }
 
-      if (chunks.length === 0) return tag
-      chunks.push(tag.slice(previous_end))
+      if (chunks === null) return undefined
+      chunks.push(content.slice(previous_end, end))
       return chunks.join('')
     })
   }

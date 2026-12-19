@@ -21,6 +21,7 @@ const entifyContent = (content) => {
       while (run_end < len && content.charCodeAt(run_end) === 32) run_end++
       const count = run_end - i
       rep = count === 1 ? '&nbsp;' : '&nbsp;'.repeat(count)
+      if (parts === null && i === 0 && run_end === len) return rep
       if (parts === null) parts = []
       if (i > last) parts.push(content.slice(last, i))
       parts.push(rep)
